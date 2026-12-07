@@ -1,10 +1,9 @@
 #if NEWTONSOFT_EXISTS
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using DingoGameObjectsCMS.AssetLibrary.AssetsEdit;
-using DingoGameObjectsCMS.AssetObjects;
 using DingoGameObjectsCMS.Serialization;
+using DingoGameObjectsCMS.Sessions;
 using DingoGameObjectsCMSEditorServer.Transport;
 using Newtonsoft.Json.Linq;
 
@@ -16,7 +15,7 @@ namespace DingoGameObjectsCMSEditorServer.Application
         private readonly Func<string, JObject, JObject> _authoringExecutor;
         private readonly Func<JObject> _runtimeStatus;
         private readonly Func<JObject> _runtimeReload;
-        private readonly JObject _typeCatalog;
+        private readonly Func<string, JObject, JObject> _inspect;
         private readonly JArray _tools;
 
         public string WebIndexHtml { get; }
@@ -25,7 +24,8 @@ namespace DingoGameObjectsCMSEditorServer.Application
             Func<string, JObject, JObject> authoringExecutor,
             string webIndexHtml,
             Func<JObject> runtimeStatus = null,
-            Func<JObject> runtimeReload = null)
+            Func<JObject> runtimeReload = null,
+            Func<string, JObject, JObject> inspect = null)
         {
             _authoringExecutor = authoringExecutor
                                  ?? throw new ArgumentNullException(
@@ -33,8 +33,10 @@ namespace DingoGameObjectsCMSEditorServer.Application
             WebIndexHtml = webIndexHtml ?? string.Empty;
             _runtimeStatus = runtimeStatus ?? CreateUnavailableRuntimeStatus;
             _runtimeReload = runtimeReload ?? CreateUnavailableRuntimeReload;
-            _typeCatalog = BuildTypeCatalog();
+            _inspect = inspect;
             _tools = BuildTools();
+            if (_inspect != null)
+                AddInspectionTools(_tools);
         }
 
         public JArray DescribeTools()
@@ -50,8 +52,15 @@ namespace DingoGameObjectsCMSEditorServer.Application
             arguments ??= new JObject();
             switch (operation)
             {
+                case "inspect_native":
+                case "inspect_runtime":
+                case "inspect_history":
+                case "inspect_action":
+                    if (_inspect == null)
+                        throw new DingoCmsEditorRequestException("inspection_unavailable", "This Unity host does not provide inspection.");
+                    return _inspect(operation, arguments);
                 case "schema_list":
-                    return (JObject)_typeCatalog.DeepClone();
+                    return BuildTypeCatalog();
                 case "runtime_status":
                     return BuildRuntimeStatus();
                 case "runtime_reload":
@@ -166,13 +175,18 @@ namespace DingoGameObjectsCMSEditorServer.Application
 
         private static JObject BuildTypeCatalog()
         {
-            var rootTypes = EnumerateConcreteTypes(
-                    typeof(GameAssetScriptableObject))
-                .Select(type => DescribeType(type, "asset"))
-                .OrderBy(item => item.Value<string>("typeId"), StringComparer.Ordinal);
-            var componentTypes = GameAssetComponentTypeCache.Types
-                .Select(type => DescribeType(type, "component"))
-                .OrderBy(item => item.Value<string>("typeId"), StringComparer.Ordinal);
+            var entries = ContentTypeCatalog.Entries;
+            JArray Describe(ContentTypeKind kind, string category) => new(
+                entries.Where(entry => entry.Kind == kind).Select(entry => new JObject
+                {
+                    ["typeId"] = entry.Name,
+                    ["formerNames"] = new JArray(entry.FormerNames),
+                    ["category"] = category,
+                    ["displayName"] = kind == ContentTypeKind.Component
+                        ? GameAssetComponentTypeCache.GetMenuName(entry.Type)
+                        : entry.Type.Name,
+                    ["clrType"] = entry.Type.FullName,
+                }));
 
             return new JObject
             {
@@ -180,52 +194,9 @@ namespace DingoGameObjectsCMSEditorServer.Application
                 ["description"] =
                     "DingoCMS edits canonical JSON documents. Type discovery "
                     + "does not expose a second reflected field model.",
-                ["rootTypes"] = new JArray(rootTypes),
-                ["componentTypes"] = new JArray(componentTypes),
-            };
-        }
-
-        private static IEnumerable<Type> EnumerateConcreteTypes(Type baseType)
-        {
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                Type[] types;
-                try
-                {
-                    types = assembly.GetTypes();
-                }
-                catch
-                {
-                    continue;
-                }
-
-                foreach (var type in types)
-                {
-                    if (type != null
-                        && !type.IsAbstract
-                        && !type.IsInterface
-                        && baseType.IsAssignableFrom(type))
-                    {
-                        yield return type;
-                    }
-                }
-            }
-        }
-
-        private static JObject DescribeType(Type type, string category)
-        {
-            GameAssetJson.Settings.SerializationBinder.BindToName(
-                type,
-                out _,
-                out var typeId);
-            return new JObject
-            {
-                ["typeId"] = typeId,
-                ["category"] = category,
-                ["displayName"] = category == "component"
-                    ? GameAssetComponentTypeCache.GetMenuName(type)
-                    : type.Name,
-                ["clrType"] = type.FullName,
+                ["rootTypes"] = Describe(ContentTypeKind.Root, "asset"),
+                ["componentTypes"] = Describe(ContentTypeKind.Component, "component"),
+                ["converterTypes"] = Describe(ContentTypeKind.Converter, "converter"),
             };
         }
 
@@ -387,6 +358,41 @@ namespace DingoGameObjectsCMSEditorServer.Application
                     ["destructiveHint"] = destructive,
                     ["openWorldHint"] = false,
                 },
+            };
+        }
+
+        private static void AddInspectionTools(JArray tools)
+        {
+            tools.Add(Tool("inspect_native", "Inspect native authoring", "Read the current prepared content profile outside Play mode. Omit selectors to list native definitions. Use a CMS key or GUID to inspect one, optionally with its prepared placement id.", ObjectSchema(new JObject
+            {
+                ["key"] = AssetKeySchema(),
+                ["guid"] = StringSchema("Source prefab GUID."),
+                ["placementId"] = StringSchema("Saved authoring placement within the selected definition.")
+            }), readOnly: true));
+            tools.Add(Tool("inspect_runtime", "Read a CMS runtime session", "Choose a runtime operation and pass the address returned by the preceding read. sessions takes an empty target. stores needs sessionId and lifeGeneration. Tree, object, history, lock and replication read from the selected owner.", ObjectSchema(new JObject
+            {
+                ["operation"] = EnumStringSchema("Read operation.", RuntimeInspector.ReadOperations.ToArray()),
+                ["target"] = InspectorTargetSchema()
+            }, "operation"), readOnly: true));
+            tools.Add(Tool("inspect_history", "Set collection of publication history", "Start or stop the bounded history for one addressed runtime Store.", ObjectSchema(new JObject
+            {
+                ["operation"] = EnumStringSchema("History operation.", "history.start", "history.stop"),
+                ["reader"] = StringSchema("Independent reader name on this Editor connection. Keep it for start and stop."),
+                ["target"] = InspectorTargetSchema()
+            }, "operation", "target")));
+            tools.Add(Tool("inspect_action", "Invoke a typed Model command", "Send one action from an object card. Pass its captured request unchanged. Model owns permission, stale-target and replay validation.", ObjectSchema(new JObject
+            {
+                ["operation"] = StringSchema("Registered Model command named by the selected card."),
+                ["request"] = new JObject { ["type"] = "object", ["description"] = "Complete request supplied by the selected card." }
+            }, "operation", "request"), destructive: true));
+        }
+
+        private static JObject InspectorTargetSchema()
+        {
+            return new JObject
+            {
+                ["type"] = "object",
+                ["description"] = "Keep sessionId, lifeGeneration, storeId, realm, storeGeneration, epoch and objectId/objectGuid from the returned address. Optional expectedPublication rejects a changed snapshot; afterVersion is the history cursor; connectionId selects a replication connection."
             };
         }
 

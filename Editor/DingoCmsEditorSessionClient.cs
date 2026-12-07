@@ -256,7 +256,8 @@ namespace DingoGameObjectsCMSEditorServer.Editor
                     DingoCmsEditorServerSettings.AssetsRoot);
                 var router = new DingoCmsEditorRequestRouter(
                     authoring.Execute,
-                    string.Empty);
+                    string.Empty,
+                    inspect: DingoCmsInspection.Execute);
                 socket = new ClientWebSocket();
                 socket.Options.KeepAliveInterval = KEEP_ALIVE_INTERVAL;
                 socket.Options.SetRequestHeader(

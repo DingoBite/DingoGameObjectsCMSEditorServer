@@ -1,0 +1,22 @@
+{
+  "name": "DingoGameObjectsCMSEditorServer.Tests.Editor",
+  "references": [
+    "DingoGameObjectsCMSEditorServer",
+    "DingoGameObjectsCMSEditorServer.Editor",
+    "DingoGameObjectsCMS",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll",
+    "Newtonsoft.Json.dll"
+  ],
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ]
+}

@@ -229,6 +229,7 @@ namespace DingoGameObjectsCMSEditorServer.Tests.Editor
                 var read = ReadTestAsset(application);
                 var document = (JObject)read["document"];
                 document["Nested"]["Items"][1]["label"] = "saved";
+                document["$type"] = "GameAsset";
 
                 var result = RequireResult(application.Execute(
                     "asset_save",
@@ -243,6 +244,9 @@ namespace DingoGameObjectsCMSEditorServer.Tests.Editor
                 Assert.That(result.Value<bool>("changed"), Is.True);
                 Assert.That(result.Value<string>("previousContentHash"), Is.EqualTo(baseHash));
                 Assert.That(result.Value<string>("contentHash"), Is.Not.EqualTo(baseHash));
+                Assert.That(result.SelectToken("document.$type")?.Value<string>(), Is.EqualTo("cms.game-asset"));
+                Assert.That(result.SelectToken("diagnostics[0].code")?.Value<string>(), Is.EqualTo("former_content_type_name"));
+                Assert.That(result.SelectToken("diagnostics[0].typeName")?.Value<string>(), Is.EqualTo("GameAsset"));
 
                 var reread = RequireResult(application.Execute(
                     "asset_get",
@@ -358,7 +362,10 @@ namespace DingoGameObjectsCMSEditorServer.Tests.Editor
                 Assert.That(failure.SelectToken("error.code")?.Value<string>(), Is.EqualTo("invalid_data"));
                 var reread = ReadTestAsset(application);
                 Assert.That(reread.Value<string>("contentHash"), Is.EqualTo(baseHash));
-                Assert.That(reread.SelectToken("document.$type")?.Value<string>(), Is.EqualTo("GameAsset"));
+                Assert.That(reread.SelectToken("document.$type")?.Value<string>(), Is.EqualTo("cms.game-asset"));
+                var diagnostic = failure.SelectToken("error.message")?.Value<string>();
+                Assert.That(diagnostic, Does.Contain("ThisTypeAliasDoesNotExist").And.Contain("$type"));
+                Assert.That(diagnostic, Does.Contain(read.Value<string>("relativeJsonPath")));
                 AssertNoActiveChangesets(application);
             }
             finally
@@ -1082,6 +1089,8 @@ namespace DingoGameObjectsCMSEditorServer.Tests.Editor
                 "changeset_validate",
                 new JObject { ["changesetId"] = changesetId }));
             Assert.That(validation.Value<bool>("valid"), Is.True);
+            Assert.That(validation.SelectToken("diagnostics[0].code")?.Value<string>(), Is.EqualTo("former_content_type_name"));
+            Assert.That(validation.SelectToken("diagnostics[0].typeName")?.Value<string>(), Is.EqualTo("GameAsset"));
             var commit = RequireResult(application.Execute(
                 "changeset_commit",
                 new JObject { ["changesetId"] = changesetId }));

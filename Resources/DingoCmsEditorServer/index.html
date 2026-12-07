@@ -341,6 +341,7 @@
   const HISTORY_COALESCE_MS = 350;
   const VALUE_KINDS = ['string', 'number', 'boolean', 'null', 'object', 'array'];
   const state = {
+    typesByName: new Map(),
     modules: [],
     moduleId: '',
     asset: null,
@@ -448,6 +449,23 @@
     return typeof value;
   }
 
+  async function loadTypeSchema() {
+    const schema = await call('schema_list');
+    const names = new Map();
+    for (const entries of [schema.rootTypes, schema.componentTypes, schema.converterTypes]) {
+      for (const entry of entries || []) {
+        names.set(entry.typeId, entry);
+        for (const alias of entry.formerNames || []) names.set(alias, entry);
+      }
+    }
+    state.typesByName = names;
+    return schema;
+  }
+
+  function activeTypeName(name) {
+    return state.typesByName.get(name)?.typeId ?? name;
+  }
+
   function describe(value) {
     if (Array.isArray(value)) {
       return `${value.length} ${value.length === 1 ? 'item' : 'items'}`;
@@ -455,7 +473,7 @@
     if (isFolder(value)) {
       const fields = Object.keys(value).length;
       const label = `${fields} ${fields === 1 ? 'field' : 'fields'}`;
-      return typeof value.$type === 'string' ? value.$type : label;
+      return typeof value.$type === 'string' ? activeTypeName(value.$type) : label;
     }
     return value === null ? 'null' : String(value);
   }
@@ -626,13 +644,13 @@
       // better tile caption than the bare index.
       return node.map((value, index) => {
         const named = isFolder(value) && !Array.isArray(value)
-          && typeof value.$type === 'string' && value.$type;
+          && typeof value.$type === 'string' && activeTypeName(value.$type);
         const childSet = /\/Children$/.test(state.pointer)
           && isFolder(value)
           && Array.isArray(value.Components);
         return {
           token: String(index),
-          label: childSet ? `Child ${index + 1}` : named || `[${index}]`,
+          label: named || (childSet ? `Child ${index + 1}` : `[${index}]`),
           caption: childSet
             ? `${value.Components.length} component(s) · ordinal ${index}`
             : named ? `[${index}]` : describe(value),
@@ -747,8 +765,10 @@
 
   function isComponentCard(entry) {
     if (!isFolder(entry.value) || Array.isArray(entry.value)) return false;
-    if (typeof entry.value.$type === 'string'
-        && entry.value.$type.endsWith('_GAC')) return true;
+    const authoredType = entry.value.$type;
+    const known = state.typesByName.get(authoredType);
+    if (known?.category === 'component'
+        || (!known && typeof authoredType === 'string' && authoredType.endsWith('_GAC'))) return true;
     return /\/Children$/.test(state.pointer)
       && Array.isArray(entry.value.Components);
   }
@@ -766,7 +786,7 @@
     if (Array.isArray(value.Components)) {
       return value.Components.flatMap(component => {
         if (component?.$type !== 'GridColliderShape_GAC') {
-          return [component?.$type || 'invalid'];
+          return [activeTypeName(component?.$type) || 'invalid'];
         }
         const sphere = component.Kind === 1 || component.Kind === 'Sphere';
         return sphere
@@ -1321,6 +1341,7 @@
 
   async function loadAsset(asset) {
     if (!confirmDiscard()) return;
+    if (state.typesByName.size === 0) await loadTypeSchema();
     const moduleId = $('module').value;
     const result = await call('asset_get', {
       moduleId,
@@ -1356,6 +1377,7 @@
       return;
     }
 
+    const asset = state.asset;
     const text = currentText();
     let documentValue;
     try { documentValue = parseDocument(text); }
@@ -1367,17 +1389,27 @@
     refreshControls();
     try {
       const result = await call('asset_save', {
-        moduleId: state.asset.moduleId,
-        relativeJsonPath: state.asset.relativeJsonPath,
+        moduleId: asset.moduleId,
+        relativeJsonPath: asset.relativeJsonPath,
         document: documentValue,
-        expectedDocumentSha256: state.asset.documentSha256
+        expectedDocumentSha256: asset.documentSha256
       });
-      state.asset.documentSha256 = result.documentSha256;
-      state.asset.relativeJsonPath = result.relativeJsonPath || state.asset.relativeJsonPath;
-      state.baseline = text;
-      report(result.changed
+      if (state.asset !== asset) return;
+
+      asset.documentSha256 = result.documentSha256;
+      asset.relativeJsonPath = result.relativeJsonPath || asset.relativeJsonPath;
+      const canonicalText = result.document && JSON.stringify(result.document) !== JSON.stringify(documentValue)
+        ? stringify(result.document)
+        : text;
+      if (canonicalText !== text && currentText() === text) {
+        setDocument(canonicalText);
+      } else {
+        state.baseline = canonicalText;
+      }
+      const message = result.changed
         ? `Saved ${result.relativeJsonPath} — module hash ${result.contentHash}`
-        : 'No changes to save.');
+        : 'No changes to save.';
+      report([message, ...(result.diagnostics || []).map(item => item.message)].join('\n'));
     } catch (error) {
       if (error.code === 'content_conflict') {
         error.message += ' Press Reload to take the version on disk, or copy your edits out first.';
@@ -1418,7 +1450,7 @@
     clearAsset();
     guard(search());
   };
-  $('schema').onclick = () => guard(call('schema_list').then(report));
+  $('schema').onclick = () => guard(loadTypeSchema().then(report));
   $('save').onclick = () => guard(save());
   $('reload').onclick = () => guard(reloadAsset());
   $('undo').onclick = undo;

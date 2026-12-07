@@ -18,6 +18,7 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
                 throw new DingoCmsAuthoringException("invalid_request", "A non-empty operations array is required.");
             }
 
+            DingoCmsAuthoringUtils.RequireWritableManifest(moduleRoot, moduleId);
             var assetPaths = DingoCmsAuthoringUtils.LoadAssetPaths(moduleRoot, moduleId);
             var results = new JArray();
             for (var index = 0; index < operations.Count; index++)

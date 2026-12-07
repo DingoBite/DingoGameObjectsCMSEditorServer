@@ -7,6 +7,11 @@ the server does not use `AssetDatabase`, build Unity `.asset` files, or import
 content back into the project. It never reloads the active gameplay catalog
 after a commit.
 
+## Assembly access
+
+The Editor assembly grants internal access to DingoGameObjectsCMSEditorServer.Tests.Editor
+so its existing tests can exercise the detached host's process lifecycle and launch arguments.
+
 ## Library and package contract
 
 Each direct child of the mounted `assets` root is an independently versioned
@@ -31,7 +36,7 @@ invalid module.
 
 ## Unity Editor window
 
-Open `Window/DingoCMS/Editor Server` to manage the authoring server without
+Open `Dingo CMS/Editor Server` to manage the authoring server without
 entering Play Mode or constructing a gameplay catalog. The MCP listener is a
 standalone Python broker outside the Unity process. It does not build or launch
 a Unity Player and never evaluates game scenes, player manifests or gameplay
@@ -52,7 +57,7 @@ the collapsed `Manual Server Launch` section.
 
 Registration contains the project name, stable project id, project path, Unity
 version and mounted `assets` root. The server returns an ephemeral `session_id`
-and a readable instance id such as `SnakeAndMice@818a7e589799f061`.
+and a readable instance id such as `ExampleProject@818a7e589799f061`.
 The Unity Editor owns its authoring context and library lease and answers the
 broker through one persistent authenticated WebSocket, using the same
 register/registered/register_tools/execute/command_result lifecycle as
@@ -170,6 +175,38 @@ once - drive the changeset directly:
 6. Commit explicitly, or abort.
 
 ## Native prefab authoring and JSON publication
+
+### Inspector queries and commands
+
+Use the `dingocms://instances` MCP resource to select the Editor by project
+path. Pass its `id` as `dingo_cms_instance` on each call. The Unity bridge
+publishes the inspection tools in `tools/list` while it is connected.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `inspect_native` | Empty object, prefab `guid`, or a `key` object with `Mod`, `Type`, `Key`, and `Version`. Add `placementId` for a saved placement in a scene or level prefab. | In Edit mode, reads the project's prepared content. The result includes the profile fingerprint, mounted module hashes, source and effective GAC, field decisions, and the effective materialized hash. |
+| `inspect_runtime` | `operation` and `target` | Run `sessions`, select a row, then call `stores` with its `sessionId` and `lifeGeneration`. Pass the chosen Store address to `tree`, `history`, `lock`, or `replication`. For `object`, pass a tree row's full `address`. |
+| `inspect_history` | `operation`, `target`, optional `reader` | `history.start` and `history.stop` control collection for the addressed Store. Give independent consumers different reader names. Stop releases that reader. Closing the Editor bridge or leaving Play mode releases its readers. |
+| `inspect_action` | `operation` and `request` copied from the chosen object's `actions` | Requests a typed Model command. The response reports its admission or reason. Read the card again after publication to observe the committed state. |
+
+For example, after choosing an Editor, send the following arguments to
+`inspect_runtime` to list its live worlds.
+
+```json
+{"dingo_cms_instance":"<id from instances>","operation":"sessions","target":{}}
+```
+
+Preserve the full captured address when requesting a card. For paging a Store,
+pass `offset`, `limit`, and the original `expectedPublication`. If the
+publication changed, read the first page again. History supports `afterVersion`.
+The returned revision is the Store's completed publication. Cached requests can
+fail after retirement or reentry. Recover by explicitly selecting the new life.
+
+In Unity, open **Dingo CMS → Runtime Hierarchy**. Select a session and
+Store to browse its objects. Selecting a registered GameObject in the Hierarchy
+follows its current binding. Its Inspector header also opens that binding.
+Choose a role when one GameObject has several bindings. In the GRO card, choose
+a placement to select its exact GameObject in the Hierarchy.
 
 `modules_list` includes `assetContentHash` and `dependsOn` from the same scanned
 module revision. Use `contentHash` to guard a transaction and `assetContentHash`

@@ -362,44 +362,34 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
             }
 
             var liveRoot = ResolveExistingModuleRoot(moduleId);
-            var snapshot = GameAssetModuleContentScanner.Scan(liveRoot, moduleId);
+            DingoCmsAuthoringUtils.RequireWritableManifest(liveRoot, moduleId);
+            using var snapshot = GameAssetModuleContentScanner.Scan(liveRoot, moduleId);
             var entry = FindSnapshotAsset(snapshot, moduleId, args);
             var currentSha256 = snapshot.RequireFile(entry.RelativeJsonPath).Sha256;
             RequireExpectedDocumentSha256(args, entry.RelativeJsonPath, currentSha256);
 
+            var diagnostics = new JArray();
+            var canonical = DingoCmsAuthoringUtils.NormalizeAuthoredDocument(
+                document, moduleId, entry.Key, entry.RelativeJsonPath, diagnostics);
             var currentDocument = JObject.Parse(snapshot.ReadAllText(entry.RelativeJsonPath));
-            if (JToken.DeepEquals(currentDocument, document))
+            if (JToken.DeepEquals(currentDocument, document) || JToken.DeepEquals(currentDocument, canonical))
             {
-                return SavedAssetResult(
+                var unchanged = SavedAssetResult(
                     moduleId,
                     entry.RelativeJsonPath,
-                    document,
+                    currentDocument,
                     snapshot.ContentHash,
                     snapshot.ContentHash,
                     currentSha256,
                     changed: false);
+                unchanged["diagnostics"] = diagnostics;
+                return unchanged;
             }
 
             var commit = PublishSingleOperation(
                 moduleId,
                 snapshot.ContentHash,
-                new JObject
-                {
-                    ["kind"] = "patchAsset",
-                    ["selector"] = new JObject
-                    {
-                        ["relativeJsonPath"] = entry.RelativeJsonPath
-                    },
-                    ["patches"] = new JArray
-                    {
-                        new JObject
-                        {
-                            ["op"] = "set",
-                            ["path"] = string.Empty,
-                            ["value"] = document.DeepClone()
-                        }
-                    }
-                });
+                CreateDocumentPatch(entry.RelativeJsonPath, canonical));
             var savedSha256 = GameAssetModuleContentScanner.CalculateBytesHash(
                 File.ReadAllBytes(GameAssetModuleContentScanner.ResolveInsideRoot(
                     liveRoot,
@@ -407,12 +397,13 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
             var result = SavedAssetResult(
                 moduleId,
                 entry.RelativeJsonPath,
-                document,
+                canonical,
                 commit.Value<string>("previousContentHash"),
                 commit.Value<string>("contentHash"),
                 savedSha256,
                 changed: true);
             result["backupRetained"] = commit.Value<bool?>("backupRetained") ?? false;
+            result["diagnostics"] = diagnostics;
             return result;
         }
 
@@ -472,7 +463,9 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
                 args.Value<string>("sourcePath"));
             var bytes = DingoCmsAuthoringUtils.RequireResourceBytes(args);
             var sha256 = GameAssetModuleContentScanner.CalculateBytesHash(bytes);
-            var snapshot = GameAssetModuleContentScanner.Scan(ResolveExistingModuleRoot(moduleId), moduleId);
+            var liveRoot = ResolveExistingModuleRoot(moduleId);
+            DingoCmsAuthoringUtils.RequireWritableManifest(liveRoot, moduleId);
+            using var snapshot = GameAssetModuleContentScanner.Scan(liveRoot, moduleId);
             var currentSha256 = snapshot.Contains(relativePath)
                 ? snapshot.RequireFile(relativePath).Sha256
                 : string.Empty;
@@ -646,6 +639,7 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
                 ["previousContentHash"] = previousContentHash,
                 ["contentHash"] = contentHash,
                 ["documentSha256"] = documentSha256,
+                ["document"] = document.DeepClone(),
                 ["changed"] = changed
             };
         }
@@ -668,6 +662,7 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
             lock (GetModuleLock(moduleId))
             {
                 var liveRoot = ResolveModuleRoot(moduleId);
+                DingoCmsAuthoringUtils.RequireWritableManifest(liveRoot, moduleId);
                 baseSnapshot = DingoCmsAuthoringUtils.TryCaptureModule(liveRoot, moduleId);
                 currentContentHash = baseSnapshot?.ContentHash ?? DingoCmsAuthoringUtils.MISSING_CONTENT_HASH;
                 RequireExpectedContentHash(moduleId, expectedContentHash, currentContentHash);
@@ -750,9 +745,11 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
             lock (changeset.Sync)
             {
                 changeset.RequireActive();
+                var diagnostics = new JArray();
                 try
                 {
-                    var snapshot = DingoCmsAuthoringUtils.RequireValidModule(changeset.StageRoot, changeset.ModuleId);
+                    using var snapshot = DingoCmsAuthoringUtils.RequireValidModule(
+                        changeset.StageRoot, changeset.ModuleId, diagnostics);
                     return new JObject
                     {
                         ["changesetId"] = changeset.Id,
@@ -760,28 +757,74 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
                         ["valid"] = true,
                         ["candidateContentHash"] = snapshot.ContentHash,
                         ["assetCount"] = snapshot.Assets.Count,
-                        ["diagnostics"] = new JArray()
+                        ["diagnostics"] = diagnostics
                     };
                 }
                 catch (Exception exception)
                 {
+                    diagnostics.Add(new JObject
+                    {
+                        ["code"] = ErrorCode(exception),
+                        ["message"] = exception.Message,
+                        ["exceptionType"] = exception.GetType().FullName
+                    });
                     return new JObject
                     {
                         ["changesetId"] = changeset.Id,
                         ["moduleId"] = changeset.ModuleId,
                         ["valid"] = false,
-                        ["diagnostics"] = new JArray
-                        {
-                            new JObject
-                            {
-                                ["code"] = ErrorCode(exception),
-                                ["message"] = exception.Message,
-                                ["exceptionType"] = exception.GetType().FullName
-                            }
-                        }
+                        ["diagnostics"] = diagnostics
                     };
                 }
             }
+        }
+
+        private GameAssetModuleContentSnapshot PrepareChangesetCommit(DingoCmsChangeset changeset)
+        {
+            using var draft = DingoCmsAuthoringUtils.RequireValidModule(changeset.StageRoot, changeset.ModuleId);
+            var operations = new JArray();
+            foreach (var asset in draft.Assets)
+            {
+                var relativePath = asset.RelativeJsonPath;
+                var sha256 = draft.RequireFile(relativePath).Sha256;
+                if (changeset.BaseFiles.TryGetValue(relativePath, out var original)
+                    && string.Equals(sha256, original.Sha256, StringComparison.Ordinal))
+                    continue;
+
+                var document = JObject.Parse(draft.ReadAllText(relativePath));
+                var canonical = DingoCmsAuthoringUtils.NormalizeAuthoredDocument(
+                    document, changeset.ModuleId, asset.Key, relativePath);
+                if (!JToken.DeepEquals(document, canonical))
+                    operations.Add(CreateDocumentPatch(relativePath, canonical));
+            }
+
+            if (operations.Count == 0)
+                return draft.Retain();
+
+            ApplyChangeset(new JObject
+            {
+                ["changesetId"] = changeset.Id,
+                ["operations"] = operations,
+            });
+            return DingoCmsAuthoringUtils.RequireValidModule(changeset.StageRoot, changeset.ModuleId);
+        }
+
+        private static JObject CreateDocumentPatch(string relativePath, JObject document)
+        {
+            return new JObject
+            {
+                ["kind"] = "patchAsset",
+                ["selector"] = new JObject { ["relativeJsonPath"] = relativePath },
+                ["patches"] = new JArray
+                {
+                    new JObject
+                    {
+                        ["op"] = "set",
+                        ["path"] = string.Empty,
+                        ["value"] = document.DeepClone(),
+                    }
+                }
+            };
         }
 
         private JObject CommitChangeset(JObject args)
@@ -790,7 +833,6 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
             lock (changeset.Sync)
             {
                 changeset.RequireActive();
-                var candidate = DingoCmsAuthoringUtils.RequireValidModule(changeset.StageRoot, changeset.ModuleId);
                 var liveRoot = ResolveModuleRoot(changeset.ModuleId);
                 var moduleRecoveryRoot = Path.Combine(_backupsRoot, changeset.ModuleId);
                 var backupRoot = Path.Combine(moduleRecoveryRoot, changeset.Id.Substring(0, 12));
@@ -798,9 +840,12 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
                 var stageMoved = false;
                 lock (GetModuleLock(changeset.ModuleId))
                 {
+                    DingoCmsAuthoringUtils.RequireWritableManifest(liveRoot, changeset.ModuleId);
+                    DingoCmsAuthoringUtils.RequireWritableManifest(changeset.StageRoot, changeset.ModuleId);
                     var currentContentHash = DingoCmsAuthoringUtils.GetCurrentContentHash(liveRoot, changeset.ModuleId);
                     RequireExpectedContentHash(changeset.ModuleId, changeset.BaseContentHash, currentContentHash);
                     RequireClearRecoveryRoot(moduleRecoveryRoot);
+                    using var candidate = PrepareChangesetCommit(changeset);
                     GameAssetModuleContentSnapshot committed;
                     try
                     {

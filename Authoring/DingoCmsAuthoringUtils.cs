@@ -317,7 +317,34 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
             return GameAssetModuleContentScanner.RequireCanonicalRelativePath(result);
         }
 
+        internal static void RequireWritableManifest(string moduleRoot, string moduleId)
+        {
+            var path = Path.Combine(moduleRoot, ModManifest.FILE_NAME);
+            if (!File.Exists(path))
+                return;
+            RejectReparsePoint(moduleRoot);
+            RejectReparsePoint(path);
+            // Read only the version contract. A future version may also change the shape of known fields.
+            var json = JObject.Parse(File.ReadAllText(path));
+            var version = json.GetValue(nameof(ModManifest.ManifestVersion), StringComparison.OrdinalIgnoreCase);
+            RequireWritableManifestVersion(moduleId, version?.Value<int?>() ?? 1);
+        }
+
+        private static void RequireWritableManifestVersion(string moduleId, int version)
+        {
+            if (version > ModManifest.CURRENT_VERSION)
+                throw new DingoCmsAuthoringException("unsupported_manifest_version",
+                    $"Module '{moduleId}' uses manifest version {version}. This authoring tool can write versions up to {ModManifest.CURRENT_VERSION}. Use a tool that supports version {version} to edit this module.");
+        }
+
         public static void WriteManifest(string moduleRoot, ModManifest manifest)
+        {
+            RequireWritableManifestVersion(manifest.Mod, manifest.ManifestVersion);
+            RequireWritableManifest(moduleRoot, manifest.Mod);
+            WriteSupportedManifest(moduleRoot, manifest);
+        }
+
+        private static void WriteSupportedManifest(string moduleRoot, ModManifest manifest)
         {
             var json = JsonConvert.SerializeObject(manifest, Formatting.Indented, GameAssetJson.DataSettings);
             WriteTextAtomic(Path.Combine(moduleRoot, ModManifest.FILE_NAME), json);
@@ -325,15 +352,9 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
 
         public static ModManifest RebuildManifest(string moduleRoot, string moduleId, IReadOnlyCollection<string> assetPaths)
         {
-            var manifestVersion = 1;
-            var manifestPath = Path.Combine(moduleRoot, ModManifest.FILE_NAME);
-            if (File.Exists(manifestPath))
-            {
-                var previous = JsonConvert.DeserializeObject<ModManifest>(File.ReadAllText(manifestPath), GameAssetJson.DataSettings);
-                manifestVersion = Math.Max(1, previous?.ManifestVersion ?? 1);
-            }
-
+            RequireWritableManifest(moduleRoot, moduleId);
             var entries = new List<ModManifestEntry>(assetPaths.Count);
+            var contentTypes = new SortedSet<string>(StringComparer.Ordinal);
             var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var guids = new HashSet<Hash128>();
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -346,6 +367,11 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
                 }
 
                 var document = LoadJObject(moduleRoot, relativePath);
+                foreach (var property in document.Descendants().OfType<JProperty>())
+                {
+                    if (property.Name == "$type" && property.Value.Type == JTokenType.String)
+                        contentTypes.Add(property.Value.Value<string>());
+                }
                 var key = RequireAssetKey(document["Key"], moduleId);
                 var guid = RequireHash128(document.Value<string>("GUID"), $"asset '{relativePath}' GUID");
                 var keyIdentity = BuildKeyIdentity(key);
@@ -376,14 +402,15 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
             {
                 Mod = moduleId,
                 GeneratedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                ManifestVersion = manifestVersion,
+                ManifestVersion = ModManifest.CURRENT_VERSION,
+                ContentTypes = contentTypes.ToList(),
                 Assets = entries
             };
             manifest.ContentHash = GameAssetModuleContentScanner.CalculateAssetContentHash(
                 moduleId,
                 manifest,
                 CaptureAssetFiles(moduleRoot, entries));
-            WriteManifest(moduleRoot, manifest);
+            WriteSupportedManifest(moduleRoot, manifest);
             return manifest;
         }
 
@@ -404,7 +431,10 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
             return result;
         }
 
-        public static GameAssetModuleContentSnapshot RequireValidModule(string moduleRoot, string moduleId)
+        public static GameAssetModuleContentSnapshot RequireValidModule(string moduleRoot, string moduleId) =>
+            RequireValidModule(moduleRoot, moduleId, null);
+
+        public static GameAssetModuleContentSnapshot RequireValidModule(string moduleRoot, string moduleId, JArray diagnostics)
         {
             var manifest = LoadManifest(moduleRoot, moduleId);
             for (var index = 0; index < manifest.Assets.Count; index++)
@@ -412,30 +442,66 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
                 var entry = manifest.Assets[index]
                             ?? throw new InvalidDataException($"Module '{moduleId}' manifest contains a null entry at index {index}.");
                 var document = LoadJObject(moduleRoot, entry.RelativeJsonPath);
-                var rootType = ResolveAuthoredType(
-                    document.Value<string>("$type"),
-                    typeof(GameAssetScriptableObject),
-                    $"asset '{entry.RelativeJsonPath}' root");
-                if (typeof(GameAsset).IsAssignableFrom(rootType))
-                {
-                    var hasPrefabBase = GameAssetDocumentComposer.HasBase(document);
-                    if (document["Components"] is JArray components)
-                    {
-                        ValidateAuthoredComponents(components, entry.RelativeJsonPath);
-                    }
-                    else if (!hasPrefabBase)
-                    {
-                        throw new InvalidDataException(
-                            $"Asset '{entry.RelativeJsonPath}' must contain a Components array or a Prefab base.");
-                    }
-                    if (hasPrefabBase)
-                    {
-                        ValidatePrefabOverrides(document, entry.RelativeJsonPath);
-                    }
-                }
+                NormalizeAuthoredDocument(document, moduleId, entry.Key, entry.RelativeJsonPath, diagnostics);
             }
 
             return GameAssetModuleContentScanner.Scan(moduleRoot, moduleId);
+        }
+
+        public static JObject NormalizeAuthoredDocument(
+            JObject document,
+            string moduleId,
+            GameAssetKey key,
+            string relativeJsonPath,
+            JArray diagnostics = null)
+        {
+            JObject normalized;
+            try
+            {
+                normalized = GameAssetDocumentComposer.NormalizeTypeNames(document, (formerName, jsonPath) =>
+                {
+                    if (diagnostics == null || diagnostics.Any(item => item.Value<string>("typeName") == formerName))
+                        return;
+
+                    diagnostics.Add(new JObject
+                    {
+                        ["code"] = "former_content_type_name",
+                        ["severity"] = "warning",
+                        ["moduleId"] = moduleId,
+                        ["key"] = key.ToString(),
+                        ["relativeJsonPath"] = relativeJsonPath,
+                        ["jsonPath"] = jsonPath,
+                        ["typeName"] = formerName,
+                        ["message"] = $"Former content type name '{formerName}' in asset '{key}' at '{relativeJsonPath}', JSON path '{jsonPath}'.",
+                    });
+                });
+            }
+            catch (UnknownContentTypeNameException exception)
+            {
+                throw new InvalidDataException(
+                    $"Module '{moduleId}' asset '{key}' file '{relativeJsonPath}' declares unknown content type '{exception.TypeName}' at JSON path '{exception.JsonPath}'.",
+                    exception);
+            }
+
+            var rootType = ResolveAuthoredType(
+                normalized.Value<string>("$type"), typeof(GameAssetScriptableObject), $"asset '{relativeJsonPath}' root");
+            if (!typeof(GameAsset).IsAssignableFrom(rootType))
+                return normalized;
+
+            var hasPrefabBase = GameAssetDocumentComposer.HasBase(normalized);
+            if (normalized["Components"] is JArray components)
+            {
+                ValidateAuthoredComponents(components, relativeJsonPath);
+            }
+            else if (!hasPrefabBase)
+            {
+                throw new InvalidDataException($"Asset '{relativeJsonPath}' must contain a Components array or a Prefab base.");
+            }
+
+            if (hasPrefabBase)
+                ValidatePrefabOverrides(normalized, relativeJsonPath);
+
+            return normalized;
         }
 
         private static void ValidateAuthoredComponents(JArray components, string relativeJsonPath)
@@ -693,25 +759,16 @@ namespace DingoGameObjectsCMSEditorServer.Authoring
         private static Type ResolveAuthoredType(string alias, Type requiredBaseType, string field)
         {
             if (string.IsNullOrWhiteSpace(alias))
-            {
                 throw new InvalidDataException($"{field} must declare a $type alias.");
-            }
 
-            Type result;
-            try
-            {
-                result = GameAssetJson.Settings.SerializationBinder.BindToType(assemblyName: null, typeName: alias);
-            }
-            catch (Exception exception) when (exception is JsonSerializationException || exception is ArgumentException)
-            {
-                throw new InvalidDataException($"{field} declares unknown $type alias '{alias}'.", exception);
-            }
-            if (result == null || result.IsAbstract || !requiredBaseType.IsAssignableFrom(result))
-            {
-                throw new InvalidDataException(
-                    $"{field} $type '{alias}' must resolve to a concrete {requiredBaseType.Name}.");
-            }
-            return result;
+            if (!ContentTypeCatalog.TryResolve(alias, out var entry, out _))
+                throw new InvalidDataException($"{field} declares unknown $type alias '{alias}'.");
+
+            var type = entry.Type;
+            if (type.IsAbstract || !requiredBaseType.IsAssignableFrom(type))
+                throw new InvalidDataException($"{field} $type '{alias}' must resolve to a concrete {requiredBaseType.Name}.");
+
+            return type;
         }
 
         private static void RejectReparsePoint(string path)

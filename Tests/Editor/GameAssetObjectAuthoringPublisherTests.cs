@@ -2,17 +2,22 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using DingoGameObjectsCMS.AssetObjects;
 using DingoGameObjectsCMS.RuntimeObjects;
+using DingoGameObjectsCMS.Serialization;
 using DingoGameObjectsCMSEditorServer.Authoring;
 using DingoGameObjectsCMSEditorServer.Editor.Authoring;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEngine.Scripting;
+using UnityEngine.Scripting.APIUpdating;
 
 namespace DingoGameObjectsCMSEditorServer.Tests.Editor
 {
     [Serializable, Preserve]
+    [MovedFrom(true, sourceAssembly: "Assembly-CSharp-Editor")]
+    [ContentTypeName("test.editor-publisher-component", FormerNames = new[] { nameof(GameAssetObjectAuthoringPublisherTestComponent) })]
     public class GameAssetObjectAuthoringPublisherTestComponent : GameAssetComponent
     {
         public int Value;
@@ -25,6 +30,12 @@ namespace DingoGameObjectsCMSEditorServer.Tests.Editor
         {
             var root = Path.Combine(Path.GetTempPath(), "DingoCmsObjectAuthoring-" + Guid.NewGuid().ToString("N"));
             var assetsRoot = Path.Combine(root, "assets");
+            var entries = ContentTypeCatalog.IsInstalled
+                ? ContentTypeCatalog.Entries
+                : new[] { new ContentTypeCatalogEntry("cms.game-asset", ContentTypeKind.Root, typeof(GameAsset), nameof(GameAsset)) };
+            using var catalog = ContentTypeCatalog.PushForTests(entries.Append(new ContentTypeCatalogEntry(
+                "test.editor-publisher-component", ContentTypeKind.Component,
+                typeof(GameAssetObjectAuthoringPublisherTestComponent), nameof(GameAssetObjectAuthoringPublisherTestComponent))));
             DingoCmsAuthoringApplication application = null;
             try
             {
@@ -36,6 +47,13 @@ namespace DingoGameObjectsCMSEditorServer.Tests.Editor
                 Assert.That(created.RelativeJsonPath, Is.EqualTo("object/sample/sample@1.0.0.json"));
                 Assert.That(created.AssetGuid, Is.Not.Empty);
                 Assert.That(created.DocumentSha256, Is.Not.Empty);
+                var saved = application.Execute("asset_get", new JObject
+                {
+                    ["moduleId"] = key.Mod,
+                    ["relativeJsonPath"] = created.RelativeJsonPath
+                });
+                Assert.That(saved.SelectToken("result.document.Components[0].$type")?.Value<string>(),
+                    Is.EqualTo("test.editor-publisher-component"));
 
                 var changed = new List<GameAssetComponent> { new GameAssetObjectAuthoringPublisherTestComponent { Value = 2 } };
                 Assert.That(GameAssetObjectAuthoringPublisher.TryBakeWithExecutor(application.Execute, key, created.RelativeJsonPath, created.AssetGuid, created.DocumentSha256, changed, out var baked, out error), Is.True, error);

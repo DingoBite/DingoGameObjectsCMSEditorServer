@@ -12,7 +12,7 @@ namespace DingoGameObjectsCMSEditorServer.Editor
     public class DingoCmsEditorServerWindow : EditorWindow
     {
         private const string MENU_PATH =
-            "Window/DingoCMS/Editor Server";
+            "Dingo CMS/Editor Server";
         private const string STYLE_PATH =
             "Assets/AppSDK/DingoGameObjectsCMSEditorServer/Editor/DingoCmsEditorServerWindow.uss";
 
@@ -22,6 +22,7 @@ namespace DingoGameObjectsCMSEditorServer.Editor
         private Label _serverMessage;
         private Label _tokenHint;
         private Label _hostDetail;
+        private TextField _httpUrl;
         private IntegerField _portField;
         private TextField _detachedExecutableField;
         private TextField _tokenField;
@@ -35,13 +36,14 @@ namespace DingoGameObjectsCMSEditorServer.Editor
         private Toggle _autoStartToggle;
         private VisualElement _clients;
         private string _actionError;
-        private bool _serverOperationInProgress;
+        private string _hostOperationLabel;
+        private bool HostOperationInProgress => _hostOperationLabel != null;
 
         [MenuItem(MENU_PATH)]
         public static void Open()
         {
             var window = GetWindow<DingoCmsEditorServerWindow>();
-            window.titleContent = new GUIContent("DingoCMS Server");
+            window.titleContent = new GUIContent("Dingo CMS Editor Server");
             window.minSize = new Vector2(520f, 560f);
             window.Show();
         }
@@ -81,6 +83,33 @@ namespace DingoGameObjectsCMSEditorServer.Editor
             scroll.AddToClassList("dingocms-scroll");
             rootVisualElement.Add(scroll);
 
+            AddHeader(scroll);
+
+            var serverCard = CreateCard(
+                "SHARED SERVER",
+                "One server can host sessions from several Unity projects. Start it here, or connect this project to a server that is already running elsewhere.");
+            scroll.Add(serverCard);
+
+            _httpUrl = new TextField("HTTP URL") { isReadOnly = true };
+            _httpUrl.AddToClassList("form-field");
+            serverCard.Add(_httpUrl);
+
+            AddHostControls(serverCard);
+            AddSessionControls(serverCard);
+            AddServerActions(serverCard);
+            AddManualLaunchSettings(serverCard);
+            AddClientConfiguration(scroll);
+
+            var footer = new Label(
+                "Commits update the disk library only. Restart gameplay explicitly to mount the new revision.");
+            footer.AddToClassList("footer-note");
+            scroll.Add(footer);
+
+            RefreshAll();
+        }
+
+        private static void AddHeader(VisualElement scroll)
+        {
             var hero = new VisualElement();
             hero.AddToClassList("hero");
             scroll.Add(hero);
@@ -99,16 +128,10 @@ namespace DingoGameObjectsCMSEditorServer.Editor
                 "Edit the mounted AppData library without entering Play Mode.");
             subtitle.AddToClassList("subtitle");
             heading.Add(subtitle);
+        }
 
-            var serverCard = CreateCard(
-                "SHARED SERVER",
-                "One server can host sessions from several Unity projects. Start it here, or connect this project to a server that is already running elsewhere.");
-            scroll.Add(serverCard);
-
-            serverCard.Add(CreateReadOnlyField(
-                "HTTP URL",
-                DingoCmsEditorServerSettings.BaseUrl));
-
+        private void AddHostControls(VisualElement serverCard)
+        {
             var localServerRow = new VisualElement();
             localServerRow.AddToClassList("control-row");
             serverCard.Add(localServerRow);
@@ -122,7 +145,10 @@ namespace DingoGameObjectsCMSEditorServer.Editor
                 RunAsyncAction(ToggleOwnedHostAsync));
             _hostToggleButton.AddToClassList("server-control-button");
             localServerRow.Add(_hostToggleButton);
+        }
 
+        private void AddSessionControls(VisualElement serverCard)
+        {
             var sessionRow = new VisualElement();
             sessionRow.AddToClassList("control-row");
             serverCard.Add(sessionRow);
@@ -139,14 +165,17 @@ namespace DingoGameObjectsCMSEditorServer.Editor
                 RunAsyncAction(ToggleSessionAsync));
             _serverToggleButton.AddToClassList("session-control-button");
             sessionRow.Add(_serverToggleButton);
+        }
 
+        private void AddServerActions(VisualElement serverCard)
+        {
             var actionRail = new VisualElement();
             actionRail.AddToClassList("secondary-actions");
             serverCard.Add(actionRail);
             _openWebButton = new Button(() => RunAsyncAction(
                 DingoCmsEditorSessionClient.OpenWebEditorAsync))
             {
-                text = "Open Web editor",
+                text = "Open Web Editor",
             };
             actionRail.Add(_openWebButton);
             _copyMcpButton = new Button(() =>
@@ -163,7 +192,44 @@ namespace DingoGameObjectsCMSEditorServer.Editor
             _serverMessage = new Label();
             _serverMessage.AddToClassList("server-message");
             serverCard.Add(_serverMessage);
+        }
 
+        private void AddTokenSettings(VisualElement manualLaunch)
+        {
+            var tokenRow = new VisualElement();
+            tokenRow.AddToClassList("token-row");
+            manualLaunch.Add(tokenRow);
+            _tokenField = new TextField("Bearer token")
+            {
+                isPasswordField = true,
+                isReadOnly = true,
+            };
+            _tokenField.AddToClassList("token-field");
+            tokenRow.Add(_tokenField);
+            _copyTokenButton = new Button(() =>
+            {
+                EditorGUIUtility.systemCopyBuffer =
+                    DingoCmsEditorServerSettings.Token;
+                ShowNotification(new GUIContent("Token copied"));
+            })
+            {
+                text = "Copy",
+            };
+            _copyTokenButton.AddToClassList("compact-button");
+            tokenRow.Add(_copyTokenButton);
+            _rotateTokenButton = new Button(RotateToken)
+            {
+                text = "Generate",
+            };
+            _rotateTokenButton.AddToClassList("compact-button");
+            tokenRow.Add(_rotateTokenButton);
+            _tokenHint = new Label();
+            _tokenHint.AddToClassList("field-hint");
+            manualLaunch.Add(_tokenHint);
+        }
+
+        private void AddManualLaunchSettings(VisualElement serverCard)
+        {
             var manualLaunch = new Foldout
             {
                 text = "Manual Server Launch",
@@ -213,36 +279,7 @@ namespace DingoGameObjectsCMSEditorServer.Editor
             });
             manualLaunch.Add(_portField);
 
-            var tokenRow = new VisualElement();
-            tokenRow.AddToClassList("token-row");
-            manualLaunch.Add(tokenRow);
-            _tokenField = new TextField("Bearer token")
-            {
-                isPasswordField = true,
-                isReadOnly = true,
-            };
-            _tokenField.AddToClassList("token-field");
-            tokenRow.Add(_tokenField);
-            _copyTokenButton = new Button(() =>
-            {
-                EditorGUIUtility.systemCopyBuffer =
-                    DingoCmsEditorServerSettings.Token;
-                ShowNotification(new GUIContent("Token copied"));
-            })
-            {
-                text = "Copy",
-            };
-            _copyTokenButton.AddToClassList("compact-button");
-            tokenRow.Add(_copyTokenButton);
-            _rotateTokenButton = new Button(RotateToken)
-            {
-                text = "Generate",
-            };
-            _rotateTokenButton.AddToClassList("compact-button");
-            tokenRow.Add(_rotateTokenButton);
-            _tokenHint = new Label();
-            _tokenHint.AddToClassList("field-hint");
-            manualLaunch.Add(_tokenHint);
+            AddTokenSettings(manualLaunch);
 
             _autoStartToggle = new Toggle(
                 "Keep owned shared server running");
@@ -252,7 +289,10 @@ namespace DingoGameObjectsCMSEditorServer.Editor
             _autoStartToggle.RegisterValueChangedCallback(change =>
                 DingoCmsDetachedEditorHost.KeepRunning = change.newValue);
             manualLaunch.Add(_autoStartToggle);
+        }
 
+        private void AddClientConfiguration(VisualElement scroll)
+        {
             var clientsCard = CreateCard(
                 "CLIENTS",
                 "Configuration is project-local. The bearer value stays in DINGO_CMS_EDITOR_TOKEN and is never written to the repository.");
@@ -260,13 +300,6 @@ namespace DingoGameObjectsCMSEditorServer.Editor
             _clients = new VisualElement();
             _clients.AddToClassList("clients");
             clientsCard.Add(_clients);
-
-            var footer = new Label(
-                "Commits update the disk library only. Restart gameplay explicitly to mount the new revision.");
-            footer.AddToClassList("footer-note");
-            scroll.Add(footer);
-
-            RefreshAll();
         }
 
         private static VisualElement CreateCard(
@@ -308,20 +341,21 @@ namespace DingoGameObjectsCMSEditorServer.Editor
             }
 
             var detachedState = DingoCmsDetachedEditorHost.ProcessState;
-            var detachedRunning = detachedState
-                                  == DingoCmsDetachedProcessState.Running;
-            var detachedRestartRequired = detachedState
-                                        == DingoCmsDetachedProcessState
-                                            .RestartRequired;
-            var detachedIdentityRetained = detachedState
-                                           != DingoCmsDetachedProcessState.Stopped;
-            var hostOccupied = detachedIdentityRetained;
             var sessionState = DingoCmsEditorSessionClient.State;
-            var sessionConnected = sessionState
-                                   == DingoCmsEditorSessionState.Connected;
-            var sessionConnecting = sessionState
-                                    == DingoCmsEditorSessionState.Connecting;
+            RefreshHostControls(detachedState);
+            RefreshSessionStatus(sessionState);
+            RefreshHostSettings(detachedState);
+            RefreshConnectionSettings(detachedState == DingoCmsDetachedProcessState.Stopped && sessionState == DingoCmsEditorSessionState.Disconnected && !HostOperationInProgress);
+            RefreshSessionControls(sessionState);
+            RefreshStatusMessage(sessionState, detachedState);
+            RebuildClients();
+        }
 
+        private void RefreshHostControls(DingoCmsDetachedProcessState detachedState)
+        {
+            var detachedRunning = detachedState == DingoCmsDetachedProcessState.Running;
+            var detachedRestartRequired = detachedState == DingoCmsDetachedProcessState.RestartRequired;
+            var detachedIdentityRetained = detachedState != DingoCmsDetachedProcessState.Stopped;
             _localServerStatus.text = detachedRunning
                 ? $"Running locally · PID {DingoCmsDetachedEditorHost.ProcessId}"
                 : detachedRestartRequired
@@ -336,21 +370,20 @@ namespace DingoGameObjectsCMSEditorServer.Editor
                 "control-status-pending",
                 detachedIdentityRetained && !detachedRunning);
 
-            _hostToggleButton.text = _serverOperationInProgress
-                ? detachedIdentityRetained
-                    ? "Stopping…"
-                    : "Starting…"
-                : detachedIdentityRetained
-                    ? "Stop Server"
-                    : "Start Server";
+            _hostToggleButton.text = _hostOperationLabel ?? (detachedIdentityRetained ? "Stop Server" : "Start Server");
             _hostToggleButton.EnableInClassList(
                 "danger-button",
-                detachedIdentityRetained && !_serverOperationInProgress);
+                detachedIdentityRetained && !HostOperationInProgress);
             _hostToggleButton.SetEnabled(
-                !_serverOperationInProgress
+                !HostOperationInProgress
                 && detachedState != DingoCmsDetachedProcessState
                     .OwnershipVerificationPending);
+        }
 
+        private void RefreshSessionStatus(DingoCmsEditorSessionState sessionState)
+        {
+            var sessionConnected = sessionState == DingoCmsEditorSessionState.Connected;
+            var sessionConnecting = sessionState == DingoCmsEditorSessionState.Connecting;
             _sessionStatus.text = sessionConnected
                 ? $"Session Active ({DingoCmsEditorSessionClient.ProjectName})"
                 : sessionConnecting
@@ -365,13 +398,19 @@ namespace DingoGameObjectsCMSEditorServer.Editor
             _sessionIndicator.EnableInClassList(
                 "status-dot-stopped",
                 !sessionConnected && !sessionConnecting);
+        }
 
+        private void RefreshHostSettings(DingoCmsDetachedProcessState detachedState)
+        {
+            var detachedRunning = detachedState == DingoCmsDetachedProcessState.Running;
+            var detachedRestartRequired = detachedState == DingoCmsDetachedProcessState.RestartRequired;
+            var detachedIdentityRetained = detachedState != DingoCmsDetachedProcessState.Stopped;
             _detachedExecutableField.SetValueWithoutNotify(
                 DingoCmsDetachedEditorHost.ExecutablePath);
             _detachedExecutableField.SetEnabled(
-                !hostOccupied && !_serverOperationInProgress);
+                !detachedIdentityRetained && !HostOperationInProgress);
             _browseExecutableButton.SetEnabled(
-                !hostOccupied && !_serverOperationInProgress);
+                !detachedIdentityRetained && !HostOperationInProgress);
             _hostDetail.text = detachedRunning
                 ? $"This project owns standalone broker PID {DingoCmsDetachedEditorHost.ProcessId} · runtime and health identity verified · log: "
                   + DingoCmsDetachedEditorHost.LogPath
@@ -380,17 +419,17 @@ namespace DingoGameObjectsCMSEditorServer.Editor
                 : detachedIdentityRetained
                     ? $"PID {DingoCmsDetachedEditorHost.ProcessId} is retained while its runtime and health identity are being verified. Host configuration stays locked."
                     : "No process owned by this project. Start Server launches the standalone broker directly; no Unity build is performed.";
+        }
 
+        private void RefreshConnectionSettings(bool settingsEditable)
+        {
+            _httpUrl.SetValueWithoutNotify(DingoCmsEditorServerSettings.BaseUrl);
             _portField.SetValueWithoutNotify(
                 DingoCmsEditorServerSettings.Port);
-            _portField.SetEnabled(
-                !hostOccupied
-                && !sessionConnected
-                && !sessionConnecting
-                && !_serverOperationInProgress);
+            _portField.SetEnabled(settingsEditable);
             _autoStartToggle.SetValueWithoutNotify(
                 DingoCmsDetachedEditorHost.KeepRunning);
-            _autoStartToggle.SetEnabled(!_serverOperationInProgress);
+            _autoStartToggle.SetEnabled(!HostOperationInProgress);
 
             var token = DingoCmsEditorServerSettings.Token;
             _tokenField.SetValueWithoutNotify(token ?? string.Empty);
@@ -401,17 +440,18 @@ namespace DingoGameObjectsCMSEditorServer.Editor
             _rotateTokenButton.text = string.IsNullOrEmpty(token)
                 ? "Generate"
                 : "Rotate";
-            _rotateTokenButton.SetEnabled(
-                !hostOccupied
-                && !sessionConnected
-                && !sessionConnecting
-                && !_serverOperationInProgress);
+            _rotateTokenButton.SetEnabled(settingsEditable);
             _tokenHint.text = string.IsNullOrEmpty(token)
                 ? "No token yet. Start or configure a client to create one."
                 : DingoCmsEditorServerSettings.TokenIsUserPersistent
                     ? "Available to newly started Codex and Claude Code processes. Restart an already open client after rotation."
                     : "Available only to this Unity process. Export DINGO_CMS_EDITOR_TOKEN before starting a client.";
+        }
 
+        private void RefreshSessionControls(DingoCmsEditorSessionState sessionState)
+        {
+            var sessionConnected = sessionState == DingoCmsEditorSessionState.Connected;
+            var sessionConnecting = sessionState == DingoCmsEditorSessionState.Connecting;
             _serverToggleButton.text = sessionConnected
                 ? "Disconnect"
                 : sessionConnecting
@@ -421,32 +461,30 @@ namespace DingoGameObjectsCMSEditorServer.Editor
                 "danger-button",
                 sessionConnected);
             _serverToggleButton.SetEnabled(
-                !sessionConnecting && !_serverOperationInProgress);
+                !sessionConnecting && !HostOperationInProgress);
             _openWebButton.SetEnabled(sessionConnected);
             _copyMcpButton.SetEnabled(true);
+        }
 
+        private void RefreshStatusMessage(DingoCmsEditorSessionState sessionState, DingoCmsDetachedProcessState detachedState)
+        {
             var message = _actionError
                           ?? DingoCmsEditorSessionClient.LastError
-                          ?? (detachedIdentityRetained
-                              ? DingoCmsDetachedEditorHost.LastError
-                              : null)
                           ?? DingoCmsDetachedEditorHost.LastError;
             _serverMessage.text = !string.IsNullOrWhiteSpace(message)
                 ? message
-                : sessionConnected
+                : sessionState == DingoCmsEditorSessionState.Connected
                     ? $"Connected as {DingoCmsEditorSessionClient.InstanceId} · session {DingoCmsEditorSessionClient.SessionId} · MCP {DingoCmsEditorServerSettings.McpUrl}"
-                    : sessionConnecting
-                        ? "Connecting this project to the shared DingoCMS server…"
-                        : detachedRunning
+                    : sessionState == DingoCmsEditorSessionState.Connecting
+                        ? "Connecting this project to the shared Dingo CMS server…"
+                        : detachedState == DingoCmsDetachedProcessState.Running
                             ? "The local server is running. Connect attaches this project's assets session."
-                            : detachedIdentityRetained
+                            : detachedState != DingoCmsDetachedProcessState.Stopped
                                 ? $"PID {DingoCmsDetachedEditorHost.ProcessId} remains retained while ownership is verified."
                                 : "Press Start Server to host locally. If another project already runs the server, press Connect.";
             _serverMessage.EnableInClassList(
                 "message-error",
                 !string.IsNullOrWhiteSpace(message));
-
-            RebuildClients();
         }
 
         private void RebuildClients()
@@ -517,8 +555,8 @@ namespace DingoGameObjectsCMSEditorServer.Editor
             var remove = new Button(() =>
             {
                 if (!EditorUtility.DisplayDialog(
-                        "Remove DingoCMS MCP",
-                        $"Remove only the DingoCMS entry from {configurator.DisplayName}?",
+                        "Remove Dingo CMS MCP",
+                        $"Remove only the Dingo CMS entry from {configurator.DisplayName}?",
                         "Remove",
                         "Cancel"))
                 {
@@ -564,15 +602,15 @@ namespace DingoGameObjectsCMSEditorServer.Editor
 
         private async Task ToggleOwnedHostAsync()
         {
-            if (_serverOperationInProgress)
+            if (HostOperationInProgress)
                 return;
 
-            _serverOperationInProgress = true;
-            RefreshAll();
+            var stopping = DingoCmsDetachedEditorHost.ProcessState != DingoCmsDetachedProcessState.Stopped;
+            _hostOperationLabel = stopping ? "Stopping…" : "Starting…";
             try
             {
-                var state = DingoCmsDetachedEditorHost.ProcessState;
-                if (state != DingoCmsDetachedProcessState.Stopped)
+                RefreshAll();
+                if (stopping)
                 {
                     if (DingoCmsEditorSessionClient.IsConnected
                         || DingoCmsEditorSessionClient.IsConnecting)
@@ -583,45 +621,50 @@ namespace DingoGameObjectsCMSEditorServer.Editor
                     return;
                 }
 
-                var existingServer = await DingoCmsEditorSessionClient
-                    .ProbeServerAsync(CancellationToken.None);
-                if (existingServer ==
-                    DingoCmsSharedServerProbeState.Compatible)
-                {
-                    throw new InvalidOperationException(
-                        "A shared DingoCMS server is already running at "
-                        + DingoCmsEditorServerSettings.BaseUrl
-                        + ". Press Connect to attach this project.");
-                }
-                if (existingServer ==
-                    DingoCmsSharedServerProbeState.Incompatible)
-                {
-                    throw new InvalidOperationException(
-                        "Another process is using "
-                        + DingoCmsEditorServerSettings.BaseUrl
-                        + " but does not support DingoCMS project sessions. "
-                        + "Stop that process before starting this server.");
-                }
-
-                DingoCmsDetachedEditorHost.Start();
-                var ready = await DingoCmsEditorSessionClient
-                    .WaitForServerAsync(
-                        TimeSpan.FromSeconds(20),
-                        CancellationToken.None);
-                if (ready != DingoCmsSharedServerProbeState.Compatible)
-                {
-                    throw new InvalidOperationException(
-                        ready == DingoCmsSharedServerProbeState.Incompatible
-                            ? "The local DingoCMS broker started, but its WebSocket bridge protocol is incompatible. Stop it and press Start Server again after updating AppSDK."
-                            : "The local DingoCMS broker did not become ready within 20 seconds. Check its log under Manual Server Launch.");
-                }
-                await DingoCmsEditorSessionClient.ConnectAsync();
+                await StartOwnedHostAndConnectAsync();
             }
             finally
             {
-                _serverOperationInProgress = false;
+                _hostOperationLabel = null;
                 RefreshAll();
             }
+        }
+
+        private static async Task StartOwnedHostAndConnectAsync()
+        {
+            var existingServer = await DingoCmsEditorSessionClient
+                .ProbeServerAsync(CancellationToken.None);
+            if (existingServer ==
+                DingoCmsSharedServerProbeState.Compatible)
+            {
+                throw new InvalidOperationException(
+                    "A shared Dingo CMS server is already running at "
+                    + DingoCmsEditorServerSettings.BaseUrl
+                    + ". Press Connect to attach this project.");
+            }
+            if (existingServer ==
+                DingoCmsSharedServerProbeState.Incompatible)
+            {
+                throw new InvalidOperationException(
+                    "Another process is using "
+                    + DingoCmsEditorServerSettings.BaseUrl
+                    + " but does not support Dingo CMS project sessions. "
+                    + "Stop that process before starting this server.");
+            }
+
+            DingoCmsDetachedEditorHost.Start();
+            var ready = await DingoCmsEditorSessionClient
+                .WaitForServerAsync(
+                    TimeSpan.FromSeconds(20),
+                    CancellationToken.None);
+            if (ready != DingoCmsSharedServerProbeState.Compatible)
+            {
+                throw new InvalidOperationException(
+                    ready == DingoCmsSharedServerProbeState.Incompatible
+                        ? "The local Dingo CMS broker started, but its WebSocket bridge protocol is incompatible. Stop it and press Start Server again after updating AppSDK."
+                        : "The local Dingo CMS broker did not become ready within 20 seconds. Check its log under Manual Server Launch.");
+            }
+            await DingoCmsEditorSessionClient.ConnectAsync();
         }
 
         private void RotateToken()
@@ -629,7 +672,7 @@ namespace DingoGameObjectsCMSEditorServer.Editor
             var hasToken = DingoCmsEditorServerSettings.HasToken;
             if (hasToken
                 && !EditorUtility.DisplayDialog(
-                    "Rotate DingoCMS token",
+                    "Rotate Dingo CMS token",
                     "Codex and Claude Code must be restarted after rotation. Continue?",
                     "Rotate",
                     "Cancel"))
@@ -643,7 +686,7 @@ namespace DingoGameObjectsCMSEditorServer.Editor
         private void BrowseDetachedExecutable()
         {
             var selected = EditorUtility.OpenFilePanel(
-                "Select Python runtime for DingoCMS broker",
+                "Select Python runtime for Dingo CMS broker",
                 System.IO.Path.GetDirectoryName(
                     DingoCmsDetachedEditorHost.ExecutablePath),
                 "exe");

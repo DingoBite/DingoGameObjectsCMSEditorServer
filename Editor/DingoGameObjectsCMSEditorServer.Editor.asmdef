@@ -1,0 +1,12 @@
+{
+  "name": "DingoGameObjectsCMSEditorServer.Editor",
+  "references": [
+    "DingoGameObjectsCMSEditorServer",
+    "DingoGameObjectsCMS",
+    "DingoGameObjectsCMS.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": true
+}
